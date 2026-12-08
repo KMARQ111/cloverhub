@@ -142,7 +142,7 @@ local function isTargetDefeated(model)
 end
 
 -- Busca rasa em pastas (até 3 níveis), evitando GetDescendants() em todo o workspace
-local function scanNearestNPC(originPosition, npcContainer)
+local function scanNearestNPC(originPosition, npcContainer, selectedName)
 	local container = (npcContainer and npcContainer.Parent) and npcContainer or findDefaultNpcContainer()
 	local nearestModel = nil
 	local nearestRoot = nil
@@ -151,6 +151,9 @@ local function scanNearestNPC(originPosition, npcContainer)
 
 	local function checkModel(model)
 		if isValidNPC(model) then
+			if selectedName and model.Name ~= selectedName then
+				return
+			end
 			availableCount += 1
 			local root = getNpcRoot(model)
 			if root then
@@ -180,6 +183,32 @@ local function scanNearestNPC(originPosition, npcContainer)
 	scanFolder(container, 1)
 
 	return nearestModel, nearestRoot, nearestDist, availableCount
+end
+
+local function getUniqueNpcNames(npcContainer)
+	local container = (npcContainer and npcContainer.Parent) and npcContainer or findDefaultNpcContainer()
+	local seen = {}
+	local names = {}
+
+	local function scanFolder(folder, depth)
+		if depth > 3 then
+			return
+		end
+		for _, child in ipairs(folder:GetChildren()) do
+			if child:IsA("Model") and isValidNPC(child) then
+				if not seen[child.Name] then
+					seen[child.Name] = true
+					table.insert(names, child.Name)
+				end
+			elseif child:IsA("Folder") then
+				scanFolder(child, depth + 1)
+			end
+		end
+	end
+
+	scanFolder(container, 1)
+	table.sort(names)
+	return names
 end
 
 local function findEquippedOrBackpackTool(character)
@@ -283,10 +312,15 @@ function NpcFarm.Mount(parent, options)
 	local rewardRadius = options.RewardRadius or 40
 	local flySpeed = options.FlySpeed or 48
 
+	local CLOSED_HEIGHT = 318
+	local OPEN_HEIGHT = 432
+
 	local state = {
 		Active = false,
 		Destroyed = false,
 		FlyEnabled = options.FlyDefault or false,
+		SelectedNpcName = nil, -- nil = Todos (Mais próximo)
+		DropdownOpen = false,
 		CurrentTarget = nil,
 		TargetDiedConn = nil,
 		HeartbeatConn = nil,
@@ -305,8 +339,9 @@ function NpcFarm.Mount(parent, options)
 	--// Interface do Módulo
 	local Container = Instance.new("Frame")
 	Container.Name = "NpcFarmModule"
-	Container.Size = UDim2.new(1, 0, 0, 276)
+	Container.Size = UDim2.new(1, 0, 0, CLOSED_HEIGHT)
 	Container.BackgroundColor3 = theme.Surface
+	Container.ClipsDescendants = true
 	Container.Parent = parent
 	addCorner(Container, 10)
 	local ContainerStroke = addStroke(Container, theme.Border, 1)
@@ -401,8 +436,69 @@ function NpcFarm.Mount(parent, options)
 	FlyKnob.Parent = FlyTrack
 	addCorner(FlyKnob, 99)
 
+	-- Seletor de NPC da Missão
+	local SelectorBtn = Instance.new("TextButton")
+	SelectorBtn.Position = UDim2.fromOffset(14, 104)
+	SelectorBtn.Size = UDim2.new(1, -28, 0, 34)
+	SelectorBtn.BackgroundColor3 = theme.Background
+	SelectorBtn.Text = ""
+	SelectorBtn.AutoButtonColor = false
+	SelectorBtn.Parent = Container
+	addCorner(SelectorBtn, 8)
+	addStroke(SelectorBtn, theme.Border, 1)
+
+	local SelectorLabel = Instance.new("TextLabel")
+	SelectorLabel.Position = UDim2.fromOffset(12, 0)
+	SelectorLabel.Size = UDim2.new(1, -40, 1, 0)
+	SelectorLabel.BackgroundTransparency = 1
+	SelectorLabel.Font = theme.FontBold
+	SelectorLabel.Text = "NPC: Todos (Mais próximo)"
+	SelectorLabel.TextColor3 = theme.Text
+	SelectorLabel.TextSize = 12
+	SelectorLabel.TextXAlignment = Enum.TextXAlignment.Left
+	SelectorLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	SelectorLabel.Parent = SelectorBtn
+
+	local SelectorArrow = Instance.new("TextLabel")
+	SelectorArrow.AnchorPoint = Vector2.new(1, 0.5)
+	SelectorArrow.Position = UDim2.new(1, -10, 0.5, 0)
+	SelectorArrow.Size = UDim2.fromOffset(18, 18)
+	SelectorArrow.BackgroundTransparency = 1
+	SelectorArrow.Font = theme.FontBold
+	SelectorArrow.Text = "v"
+	SelectorArrow.TextColor3 = theme.AccentLight
+	SelectorArrow.TextSize = 12
+	SelectorArrow.Parent = SelectorBtn
+
+	local DropdownFrame = Instance.new("ScrollingFrame")
+	DropdownFrame.Position = UDim2.fromOffset(14, 142)
+	DropdownFrame.Size = UDim2.new(1, -28, 0, 0)
+	DropdownFrame.BackgroundColor3 = theme.Background
+	DropdownFrame.BorderSizePixel = 0
+	DropdownFrame.ScrollBarThickness = 3
+	DropdownFrame.ScrollBarImageColor3 = theme.Accent
+	DropdownFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	DropdownFrame.CanvasSize = UDim2.fromOffset(0, 0)
+	DropdownFrame.ClipsDescendants = true
+	DropdownFrame.Visible = false
+	DropdownFrame.Parent = Container
+	addCorner(DropdownFrame, 8)
+	addStroke(DropdownFrame, theme.Border, 1)
+
+	local DropdownPadding = Instance.new("UIPadding")
+	DropdownPadding.PaddingTop = UDim.new(0, 4)
+	DropdownPadding.PaddingBottom = UDim.new(0, 4)
+	DropdownPadding.PaddingLeft = UDim.new(0, 4)
+	DropdownPadding.PaddingRight = UDim.new(0, 4)
+	DropdownPadding.Parent = DropdownFrame
+
+	local DropdownLayout = Instance.new("UIListLayout")
+	DropdownLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	DropdownLayout.Padding = UDim.new(0, 4)
+	DropdownLayout.Parent = DropdownFrame
+
 	local InfoBox = Instance.new("Frame")
-	InfoBox.Position = UDim2.fromOffset(14, 104)
+	InfoBox.Position = UDim2.fromOffset(14, 146)
 	InfoBox.Size = UDim2.new(1, -28, 0, 118)
 	InfoBox.BackgroundColor3 = theme.Background
 	InfoBox.Parent = Container
@@ -752,7 +848,7 @@ function NpcFarm.Mount(parent, options)
 			local targetRoot = targetModel and getNpcRoot(targetModel)
 
 			if not targetModel or not targetRoot then
-				local nearestModel, nearestRoot, _, availableCount = scanNearestNPC(playerRoot.Position, npcContainer)
+				local nearestModel, nearestRoot, _, availableCount = scanNearestNPC(playerRoot.Position, npcContainer, state.SelectedNpcName)
 				state.LastAvailableCount = availableCount
 
 				if not nearestModel or not nearestRoot then
@@ -814,6 +910,99 @@ function NpcFarm.Mount(parent, options)
 
 		state.HeartbeatConn = RunService.Heartbeat:Connect(stepFarm)
 	end
+
+	local function setDropdownOpen(isOpen)
+		state.DropdownOpen = isOpen
+		SelectorArrow.Text = isOpen and "^" or "v"
+
+		if isOpen then
+			DropdownFrame.Visible = true
+			tween(DropdownFrame, 0.2, { Size = UDim2.new(1, -28, 0, 110) })
+			tween(InfoBox, 0.2, { Position = UDim2.fromOffset(14, 260) })
+			tween(Container, 0.2, { Size = UDim2.new(1, 0, 0, OPEN_HEIGHT) })
+		else
+			tween(DropdownFrame, 0.2, { Size = UDim2.new(1, -28, 0, 0) })
+			tween(InfoBox, 0.2, { Position = UDim2.fromOffset(14, 146) })
+			local closeTw = tween(Container, 0.2, { Size = UDim2.new(1, 0, 0, CLOSED_HEIGHT) })
+			if closeTw then
+				closeTw.Completed:Connect(function()
+					if not state.DropdownOpen then
+						DropdownFrame.Visible = false
+					end
+				end)
+			else
+				DropdownFrame.Visible = false
+			end
+		end
+	end
+
+	local function selectNpcFilter(npcName)
+		state.SelectedNpcName = npcName
+		SelectorLabel.Text = npcName and ("NPC: " .. npcName) or "NPC: Todos (Mais próximo)"
+
+		-- Se estiver ativo e o alvo atual não for o selecionado, troca imediatamente
+		if state.Active and state.CurrentTarget and npcName and state.CurrentTarget.Name ~= npcName then
+			state.CurrentTarget = nil
+			state.LastMoveTargetPos = nil
+			state.FlyGoalPos = nil
+			disconnectTargetDeath()
+			clearTargetBox()
+		end
+
+		setDropdownOpen(false)
+		notify("NPC FARM", npcName and ("Alvo definido: " .. npcName) or "Alvo: Todos (Mais próximo)", 2)
+	end
+
+	local function populateDropdown()
+		for _, child in ipairs(DropdownFrame:GetChildren()) do
+			if child:IsA("TextButton") then
+				child:Destroy()
+			end
+		end
+
+		local function addOption(labelText, npcValue, order)
+			local opt = Instance.new("TextButton")
+			opt.LayoutOrder = order
+			opt.Size = UDim2.new(1, 0, 0, 26)
+			opt.BackgroundColor3 = (state.SelectedNpcName == npcValue) and theme.AccentDark or theme.Surface
+			opt.BackgroundTransparency = (state.SelectedNpcName == npcValue) and 0.35 or 0
+			opt.Font = theme.Font
+			opt.Text = "  " .. labelText
+			opt.TextColor3 = theme.Text
+			opt.TextSize = 11
+			opt.TextXAlignment = Enum.TextXAlignment.Left
+			opt.AutoButtonColor = false
+			opt.Parent = DropdownFrame
+			addCorner(opt, 6)
+
+			opt.MouseEnter:Connect(function()
+				if state.SelectedNpcName ~= npcValue then
+					tween(opt, 0.12, { BackgroundColor3 = theme.SurfaceHover })
+				end
+			end)
+			opt.MouseLeave:Connect(function()
+				if state.SelectedNpcName ~= npcValue then
+					tween(opt, 0.12, { BackgroundColor3 = theme.Surface })
+				end
+			end)
+			opt.MouseButton1Click:Connect(function()
+				selectNpcFilter(npcValue)
+			end)
+		end
+
+		addOption("Todos (Mais próximo)", nil, 0)
+		local names = getUniqueNpcNames(npcContainer)
+		for i, name in ipairs(names) do
+			addOption(name, name, i)
+		end
+	end
+
+	SelectorBtn.MouseButton1Click:Connect(function()
+		if not state.DropdownOpen then
+			populateDropdown()
+		end
+		setDropdownOpen(not state.DropdownOpen)
+	end)
 
 	FlyRow.MouseButton1Click:Connect(function()
 		state.FlyEnabled = not state.FlyEnabled
