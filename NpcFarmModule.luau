@@ -312,13 +312,12 @@ function NpcFarm.Mount(parent, options)
 	local rewardRadius = options.RewardRadius or 40
 	local flySpeed = options.FlySpeed or 48
 
-	local CLOSED_HEIGHT = 318
-	local OPEN_HEIGHT = 432
+	local CLOSED_HEIGHT = 276
+	local OPEN_HEIGHT = 390
 
 	local state = {
 		Active = false,
 		Destroyed = false,
-		FlyEnabled = options.FlyDefault or false,
 		SelectedNpcName = nil, -- nil = Todos (Mais próximo)
 		DropdownOpen = false,
 		CurrentTarget = nil,
@@ -331,7 +330,6 @@ function NpcFarm.Mount(parent, options)
 		ScanElapsed = 0,
 		AttackElapsed = 0,
 		CollectingRewardsUntil = 0,
-		LastMoveTargetPos = nil,
 		LastAvailableCount = 0,
 		DefeatedCount = 0,
 	}
@@ -367,7 +365,7 @@ function NpcFarm.Mount(parent, options)
 	SubLbl.Size = UDim2.new(1, -90, 0, 15)
 	SubLbl.BackgroundTransparency = 1
 	SubLbl.Font = theme.Font
-	SubLbl.Text = "Combate automático, alvo próximo e coleta"
+	SubLbl.Text = "Fly obrigatório, combate e coleta"
 	SubLbl.TextColor3 = theme.TextMuted
 	SubLbl.TextSize = 11
 	SubLbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -398,47 +396,9 @@ function NpcFarm.Mount(parent, options)
 	Divider.BorderSizePixel = 0
 	Divider.Parent = Container
 
-	-- Opção Fly até NPC
-	local FlyRow = Instance.new("TextButton")
-	FlyRow.Position = UDim2.fromOffset(14, 62)
-	FlyRow.Size = UDim2.new(1, -28, 0, 34)
-	FlyRow.BackgroundColor3 = theme.Background
-	FlyRow.Text = ""
-	FlyRow.AutoButtonColor = false
-	FlyRow.Parent = Container
-	addCorner(FlyRow, 8)
-	addStroke(FlyRow, theme.Border, 1)
-
-	local FlyLabel = Instance.new("TextLabel")
-	FlyLabel.Position = UDim2.fromOffset(12, 0)
-	FlyLabel.Size = UDim2.new(1, -70, 1, 0)
-	FlyLabel.BackgroundTransparency = 1
-	FlyLabel.Font = theme.FontBold
-	FlyLabel.Text = "Fly até o NPC"
-	FlyLabel.TextColor3 = theme.Text
-	FlyLabel.TextSize = 12
-	FlyLabel.TextXAlignment = Enum.TextXAlignment.Left
-	FlyLabel.Parent = FlyRow
-
-	local FlyTrack = Instance.new("Frame")
-	FlyTrack.AnchorPoint = Vector2.new(1, 0.5)
-	FlyTrack.Position = UDim2.new(1, -10, 0.5, 0)
-	FlyTrack.Size = UDim2.fromOffset(38, 18)
-	FlyTrack.BackgroundColor3 = state.FlyEnabled and theme.Accent or theme.ToggleOff
-	FlyTrack.Parent = FlyRow
-	addCorner(FlyTrack, 99)
-
-	local FlyKnob = Instance.new("Frame")
-	FlyKnob.AnchorPoint = Vector2.new(0, 0.5)
-	FlyKnob.Position = state.FlyEnabled and UDim2.new(0, 21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
-	FlyKnob.Size = UDim2.fromOffset(14, 14)
-	FlyKnob.BackgroundColor3 = theme.Text
-	FlyKnob.Parent = FlyTrack
-	addCorner(FlyKnob, 99)
-
 	-- Seletor de NPC da Missão
 	local SelectorBtn = Instance.new("TextButton")
-	SelectorBtn.Position = UDim2.fromOffset(14, 104)
+	SelectorBtn.Position = UDim2.fromOffset(14, 62)
 	SelectorBtn.Size = UDim2.new(1, -28, 0, 34)
 	SelectorBtn.BackgroundColor3 = theme.Background
 	SelectorBtn.Text = ""
@@ -471,7 +431,7 @@ function NpcFarm.Mount(parent, options)
 	SelectorArrow.Parent = SelectorBtn
 
 	local DropdownFrame = Instance.new("ScrollingFrame")
-	DropdownFrame.Position = UDim2.fromOffset(14, 142)
+	DropdownFrame.Position = UDim2.fromOffset(14, 100)
 	DropdownFrame.Size = UDim2.new(1, -28, 0, 0)
 	DropdownFrame.BackgroundColor3 = theme.Background
 	DropdownFrame.BorderSizePixel = 0
@@ -498,7 +458,7 @@ function NpcFarm.Mount(parent, options)
 	DropdownLayout.Parent = DropdownFrame
 
 	local InfoBox = Instance.new("Frame")
-	InfoBox.Position = UDim2.fromOffset(14, 146)
+	InfoBox.Position = UDim2.fromOffset(14, 104)
 	InfoBox.Size = UDim2.new(1, -28, 0, 118)
 	InfoBox.BackgroundColor3 = theme.Background
 	InfoBox.Parent = Container
@@ -693,7 +653,7 @@ function NpcFarm.Mount(parent, options)
 	end
 
 	local function updateFlyStep()
-		if not state.FlyEnabled or not state.Active then
+		if not state.Active then
 			if state.FlyVelocity then
 				stopFly()
 			end
@@ -739,7 +699,7 @@ function NpcFarm.Mount(parent, options)
 		end
 		state.DefeatedCount += 1
 		state.CurrentTarget = nil
-		state.LastMoveTargetPos = nil
+		state.FlyGoalPos = nil
 		disconnectTargetDeath()
 		clearTargetBox()
 		state.CollectingRewardsUntil = os.clock() + 1.5
@@ -770,7 +730,6 @@ function NpcFarm.Mount(parent, options)
 		state.ScanElapsed = 0
 		state.AttackElapsed = 0
 		state.CollectingRewardsUntil = 0
-		state.LastMoveTargetPos = nil
 		state.FlyGoalPos = nil
 		state.LastAvailableCount = 0
 
@@ -788,27 +747,46 @@ function NpcFarm.Mount(parent, options)
 		updateInfoUI(reason or "Desativado", theme.TextMuted, 0, "Nenhum", "--", "--")
 	end
 
-	local function moveCharacterIfNeeded(playerHumanoid, destination)
-		if state.FlyEnabled then
-			state.FlyGoalPos = destination + Vector3.new(0, 1.5, 0)
+	local function flyTowardWithObstacleAvoidance(character, playerRoot, destination, targetModel)
+		local toDest = destination - playerRoot.Position
+		local dist = toDest.Magnitude
+		if dist <= 0.5 then
+			state.FlyGoalPos = destination
 			return
 		end
-		if not state.LastMoveTargetPos or (state.LastMoveTargetPos - destination).Magnitude > 3.5 then
-			state.LastMoveTargetPos = destination
-			playerHumanoid:MoveTo(destination)
+
+		-- Verifica se há montanha/parede na frente para subir por cima
+		local okHit, hitResult = pcall(function()
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			local exclude = { character }
+			if targetModel then
+				table.insert(exclude, targetModel)
+			end
+			params.FilterDescendantsInstances = exclude
+			local checkDir = toDest.Unit * math.min(20, dist)
+			return workspace:Raycast(playerRoot.Position, checkDir, params)
+		end)
+
+		if okHit and hitResult then
+			local horizontal = Vector3.new(toDest.X, 0, toDest.Z)
+			local stepHoriz = horizontal.Magnitude > 0.1 and (horizontal.Unit * 14) or Vector3.zero
+			state.FlyGoalPos = playerRoot.Position + stepHoriz + Vector3.new(0, 28, 0)
+		else
+			-- Mantém leve elevação enquanto está longe para passar livremente por relevos
+			local altitudeOffset = (dist > 18) and math.max(2, destination.Y - playerRoot.Position.Y + 6) or 2
+			state.FlyGoalPos = Vector3.new(destination.X, destination.Y + ((dist > 18) and 6 or 2), destination.Z)
 		end
 	end
 
-	--// Ciclo Principal O(1) enquanto tem alvo
+	--// Ciclo Principal (Fly obrigatório + O(1) enquanto tem alvo)
 	local function stepFarm(dt)
 		if not state.Active or state.Destroyed then
 			return
 		end
 
-		-- Atualiza velocidade do Fly suavemente sem custo de varredura
-		if state.FlyEnabled then
-			updateFlyStep()
-		end
+		-- Atualiza velocidade do Fly suavemente em todo frame
+		updateFlyStep()
 
 		state.ScanElapsed += dt
 		state.AttackElapsed += dt
@@ -830,7 +808,7 @@ function NpcFarm.Mount(parent, options)
 				local rewardPart, rewardDist = scanNearestReward(playerRoot.Position, rewardContainer, rewardRadius)
 				if rewardPart then
 					updateInfoUI("Coletando recompensa", theme.AccentLight, state.LastAvailableCount, rewardPart.Name, "--", string.format("%.1f studs", rewardDist))
-					moveCharacterIfNeeded(playerHumanoid, rewardPart.Position)
+					flyTowardWithObstacleAvoidance(character, playerRoot, rewardPart.Position, nil)
 					return
 				else
 					state.CollectingRewardsUntil = 0
@@ -853,7 +831,6 @@ function NpcFarm.Mount(parent, options)
 
 				if not nearestModel or not nearestRoot then
 					state.CurrentTarget = nil
-					state.LastMoveTargetPos = nil
 					state.FlyGoalPos = nil
 					disconnectTargetDeath()
 					clearTargetBox()
@@ -866,22 +843,18 @@ function NpcFarm.Mount(parent, options)
 				targetRoot = nearestRoot
 			end
 
-			-- 4. Atualiza UI e executa movimentação/combate
+			-- 4. Atualiza UI e executa Fly/combate
 			local targetHumanoid = targetModel:FindFirstChildOfClass("Humanoid")
 			local dist = (targetRoot.Position - playerRoot.Position).Magnitude
 			local hpText = targetHumanoid and string.format("%d / %d", math.max(0, math.floor(targetHumanoid.Health)), math.floor(targetHumanoid.MaxHealth)) or "--"
 			local distText = string.format("%.1f studs", dist)
 
 			if dist > attackRange then
-				updateInfoUI(state.FlyEnabled and "Voando até alvo" or "Movendo até alvo", theme.AccentLight, state.LastAvailableCount, targetModel.Name, hpText, distText)
-				moveCharacterIfNeeded(playerHumanoid, targetRoot.Position)
+				updateInfoUI("Voando até alvo", theme.AccentLight, state.LastAvailableCount, targetModel.Name, hpText, distText)
+				flyTowardWithObstacleAvoidance(character, playerRoot, targetRoot.Position, targetModel)
 			else
 				updateInfoUI("Em combate", theme.AccentLight, state.LastAvailableCount, targetModel.Name, hpText, distText)
 				state.FlyGoalPos = nil
-				if state.LastMoveTargetPos then
-					state.LastMoveTargetPos = nil
-					playerHumanoid:MoveTo(playerRoot.Position)
-				end
 
 				if state.AttackElapsed >= attackCooldown then
 					state.AttackElapsed = 0
@@ -904,7 +877,6 @@ function NpcFarm.Mount(parent, options)
 		state.Active = true
 		state.ScanElapsed = scanInterval
 		state.AttackElapsed = attackCooldown
-		state.LastMoveTargetPos = nil
 		setVisualToggle(true)
 		updateInfoUI("Procurando alvo...", theme.AccentLight, 0, "Nenhum", "--", "--")
 
@@ -918,11 +890,11 @@ function NpcFarm.Mount(parent, options)
 		if isOpen then
 			DropdownFrame.Visible = true
 			tween(DropdownFrame, 0.2, { Size = UDim2.new(1, -28, 0, 110) })
-			tween(InfoBox, 0.2, { Position = UDim2.fromOffset(14, 260) })
+			tween(InfoBox, 0.2, { Position = UDim2.fromOffset(14, 218) })
 			tween(Container, 0.2, { Size = UDim2.new(1, 0, 0, OPEN_HEIGHT) })
 		else
 			tween(DropdownFrame, 0.2, { Size = UDim2.new(1, -28, 0, 0) })
-			tween(InfoBox, 0.2, { Position = UDim2.fromOffset(14, 146) })
+			tween(InfoBox, 0.2, { Position = UDim2.fromOffset(14, 104) })
 			local closeTw = tween(Container, 0.2, { Size = UDim2.new(1, 0, 0, CLOSED_HEIGHT) })
 			if closeTw then
 				closeTw.Completed:Connect(function()
@@ -943,7 +915,6 @@ function NpcFarm.Mount(parent, options)
 		-- Se estiver ativo e o alvo atual não for o selecionado, troca imediatamente
 		if state.Active and state.CurrentTarget and npcName and state.CurrentTarget.Name ~= npcName then
 			state.CurrentTarget = nil
-			state.LastMoveTargetPos = nil
 			state.FlyGoalPos = nil
 			disconnectTargetDeath()
 			clearTargetBox()
@@ -1002,16 +973,6 @@ function NpcFarm.Mount(parent, options)
 			populateDropdown()
 		end
 		setDropdownOpen(not state.DropdownOpen)
-	end)
-
-	FlyRow.MouseButton1Click:Connect(function()
-		state.FlyEnabled = not state.FlyEnabled
-		tween(FlyTrack, 0.2, { BackgroundColor3 = state.FlyEnabled and theme.Accent or theme.ToggleOff })
-		tween(FlyKnob, 0.2, { Position = state.FlyEnabled and UDim2.new(0, 21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0) })
-		if not state.FlyEnabled then
-			stopFly()
-		end
-		notify("NPC FARM", state.FlyEnabled and "Fly até NPC: ON" or "Fly até NPC: OFF", 2)
 	end)
 
 	ToggleBtn.MouseButton1Click:Connect(function()
