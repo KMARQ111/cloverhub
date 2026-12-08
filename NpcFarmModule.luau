@@ -141,8 +141,54 @@ local function isTargetDefeated(model)
 	return (not humanoid) or (humanoid.Health <= 0)
 end
 
--- Busca rasa em pastas (até 3 níveis), evitando GetDescendants() em todo o workspace
-local function scanNearestNPC(originPosition, npcContainer, selectedName)
+local function isQuestNPC(model)
+	if not model or not model.Parent then
+		return false
+	end
+
+	if model:FindFirstChildOfClass("ForceField") then
+		return true
+	end
+
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if humanoid and (humanoid.MaxHealth == math.huge or humanoid.MaxHealth >= 1e7) then
+		return true
+	end
+
+	if model:FindFirstChildWhichIsA("ProximityPrompt", true)
+		or model:FindFirstChildWhichIsA("ClickDetector", true)
+		or model:FindFirstChildWhichIsA("Dialog", true)
+	then
+		return true
+	end
+
+	local nameLower = string.lower(model.Name)
+	if string.find(nameLower, "quest", 1, true)
+		or string.find(nameLower, "mission", 1, true)
+		or string.find(nameLower, "missao", 1, true)
+		or string.find(nameLower, "giver", 1, true)
+		or string.find(nameLower, "shop", 1, true)
+		or string.find(nameLower, "vendor", 1, true)
+		or string.find(nameLower, "guide", 1, true)
+	then
+		return true
+	end
+
+	if model.Parent then
+		local parentLower = string.lower(model.Parent.Name)
+		if string.find(parentLower, "quest", 1, true)
+			or string.find(parentLower, "shop", 1, true)
+			or string.find(parentLower, "safe", 1, true)
+		then
+			return true
+		end
+	end
+
+	return false
+end
+
+-- Busca rasa em pastas (até 3 níveis), separando inimigos de NPCs de missão
+local function scanNearestNPC(originPosition, npcContainer, selectedName, wantQuestOnly)
 	local container = (npcContainer and npcContainer.Parent) and npcContainer or findDefaultNpcContainer()
 	local nearestModel = nil
 	local nearestRoot = nil
@@ -151,6 +197,17 @@ local function scanNearestNPC(originPosition, npcContainer, selectedName)
 
 	local function checkModel(model)
 		if isValidNPC(model) then
+			local isQuest = isQuestNPC(model)
+			if wantQuestOnly then
+				if not isQuest then
+					return
+				end
+			else
+				if isQuest then
+					return
+				end
+			end
+
 			if selectedName and model.Name ~= selectedName then
 				return
 			end
@@ -185,7 +242,7 @@ local function scanNearestNPC(originPosition, npcContainer, selectedName)
 	return nearestModel, nearestRoot, nearestDist, availableCount
 end
 
-local function getUniqueNpcNames(npcContainer)
+local function getUniqueNpcNames(npcContainer, wantQuestOnly)
 	local container = (npcContainer and npcContainer.Parent) and npcContainer or findDefaultNpcContainer()
 	local seen = {}
 	local names = {}
@@ -196,7 +253,9 @@ local function getUniqueNpcNames(npcContainer)
 		end
 		for _, child in ipairs(folder:GetChildren()) do
 			if child:IsA("Model") and isValidNPC(child) then
-				if not seen[child.Name] then
+				local isQuest = isQuestNPC(child)
+				local matchesRole = wantQuestOnly and isQuest or (not wantQuestOnly and not isQuest)
+				if matchesRole and not seen[child.Name] then
 					seen[child.Name] = true
 					table.insert(names, child.Name)
 				end
@@ -312,14 +371,17 @@ function NpcFarm.Mount(parent, options)
 	local rewardRadius = options.RewardRadius or 40
 	local flySpeed = options.FlySpeed or 48
 
-	local CLOSED_HEIGHT = 276
-	local OPEN_HEIGHT = 390
+	local CLOSED_HEIGHT = 318
+	local OPEN_HEIGHT = 432
 
 	local state = {
 		Active = false,
+		QuestFlying = false,
 		Destroyed = false,
-		SelectedNpcName = nil, -- nil = Todos (Mais próximo)
-		DropdownOpen = false,
+		SelectedNpcName = nil, -- nil = Todos os inimigos
+		SelectedQuestName = nil, -- Nome do NPC de missão
+		QuestTargetModel = nil,
+		DropdownMode = nil, -- "enemy" | "quest" | nil
 		CurrentTarget = nil,
 		TargetDiedConn = nil,
 		HeartbeatConn = nil,
@@ -396,7 +458,7 @@ function NpcFarm.Mount(parent, options)
 	Divider.BorderSizePixel = 0
 	Divider.Parent = Container
 
-	-- Seletor de NPC da Missão
+	-- Seletor de Inimigo (Farm)
 	local SelectorBtn = Instance.new("TextButton")
 	SelectorBtn.Position = UDim2.fromOffset(14, 62)
 	SelectorBtn.Size = UDim2.new(1, -28, 0, 34)
@@ -412,7 +474,7 @@ function NpcFarm.Mount(parent, options)
 	SelectorLabel.Size = UDim2.new(1, -40, 1, 0)
 	SelectorLabel.BackgroundTransparency = 1
 	SelectorLabel.Font = theme.FontBold
-	SelectorLabel.Text = "NPC: Todos (Mais próximo)"
+	SelectorLabel.Text = "Inimigo: Todos (Mais próximo)"
 	SelectorLabel.TextColor3 = theme.Text
 	SelectorLabel.TextSize = 12
 	SelectorLabel.TextXAlignment = Enum.TextXAlignment.Left
@@ -430,8 +492,62 @@ function NpcFarm.Mount(parent, options)
 	SelectorArrow.TextSize = 12
 	SelectorArrow.Parent = SelectorBtn
 
+	-- Seletor de NPC de Missão + Botão Ir
+	local QuestSelectorBtn = Instance.new("TextButton")
+	QuestSelectorBtn.Position = UDim2.fromOffset(14, 104)
+	QuestSelectorBtn.Size = UDim2.new(1, -92, 0, 34)
+	QuestSelectorBtn.BackgroundColor3 = theme.Background
+	QuestSelectorBtn.Text = ""
+	QuestSelectorBtn.AutoButtonColor = false
+	QuestSelectorBtn.Parent = Container
+	addCorner(QuestSelectorBtn, 8)
+	addStroke(QuestSelectorBtn, theme.Border, 1)
+
+	local QuestSelectorLabel = Instance.new("TextLabel")
+	QuestSelectorLabel.Position = UDim2.fromOffset(12, 0)
+	QuestSelectorLabel.Size = UDim2.new(1, -36, 1, 0)
+	QuestSelectorLabel.BackgroundTransparency = 1
+	QuestSelectorLabel.Font = theme.FontBold
+	QuestSelectorLabel.Text = "Missão: Selecionar NPC"
+	QuestSelectorLabel.TextColor3 = theme.Text
+	QuestSelectorLabel.TextSize = 12
+	QuestSelectorLabel.TextXAlignment = Enum.TextXAlignment.Left
+	QuestSelectorLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	QuestSelectorLabel.Parent = QuestSelectorBtn
+
+	local QuestSelectorArrow = Instance.new("TextLabel")
+	QuestSelectorArrow.AnchorPoint = Vector2.new(1, 0.5)
+	QuestSelectorArrow.Position = UDim2.new(1, -10, 0.5, 0)
+	QuestSelectorArrow.Size = UDim2.fromOffset(18, 18)
+	QuestSelectorArrow.BackgroundTransparency = 1
+	QuestSelectorArrow.Font = theme.FontBold
+	QuestSelectorArrow.Text = "v"
+	QuestSelectorArrow.TextColor3 = theme.AccentLight
+	QuestSelectorArrow.TextSize = 12
+	QuestSelectorArrow.Parent = QuestSelectorBtn
+
+	local GoQuestBtn = Instance.new("TextButton")
+	GoQuestBtn.AnchorPoint = Vector2.new(1, 0)
+	GoQuestBtn.Position = UDim2.new(1, -14, 0, 104)
+	GoQuestBtn.Size = UDim2.fromOffset(58, 34)
+	GoQuestBtn.BackgroundColor3 = theme.AccentDark
+	GoQuestBtn.Font = theme.FontBold
+	GoQuestBtn.Text = "Ir"
+	GoQuestBtn.TextColor3 = theme.Text
+	GoQuestBtn.TextSize = 12
+	GoQuestBtn.AutoButtonColor = false
+	GoQuestBtn.Parent = Container
+	addCorner(GoQuestBtn, 8)
+
+	GoQuestBtn.MouseEnter:Connect(function()
+		tween(GoQuestBtn, 0.15, { BackgroundColor3 = theme.Accent })
+	end)
+	GoQuestBtn.MouseLeave:Connect(function()
+		tween(GoQuestBtn, 0.15, { BackgroundColor3 = theme.AccentDark })
+	end)
+
 	local DropdownFrame = Instance.new("ScrollingFrame")
-	DropdownFrame.Position = UDim2.fromOffset(14, 100)
+	DropdownFrame.Position = UDim2.fromOffset(14, 142)
 	DropdownFrame.Size = UDim2.new(1, -28, 0, 0)
 	DropdownFrame.BackgroundColor3 = theme.Background
 	DropdownFrame.BorderSizePixel = 0
@@ -458,7 +574,7 @@ function NpcFarm.Mount(parent, options)
 	DropdownLayout.Parent = DropdownFrame
 
 	local InfoBox = Instance.new("Frame")
-	InfoBox.Position = UDim2.fromOffset(14, 104)
+	InfoBox.Position = UDim2.fromOffset(14, 146)
 	InfoBox.Size = UDim2.new(1, -28, 0, 118)
 	InfoBox.BackgroundColor3 = theme.Background
 	InfoBox.Parent = Container
@@ -653,7 +769,7 @@ function NpcFarm.Mount(parent, options)
 	end
 
 	local function updateFlyStep()
-		if not state.Active then
+		if not state.Active and not state.QuestFlying then
 			if state.FlyVelocity then
 				stopFly()
 			end
@@ -726,6 +842,8 @@ function NpcFarm.Mount(parent, options)
 
 	local function stopFarm(reason)
 		state.Active = false
+		state.QuestFlying = false
+		state.QuestTargetModel = nil
 		state.CurrentTarget = nil
 		state.ScanElapsed = 0
 		state.AttackElapsed = 0
@@ -779,9 +897,9 @@ function NpcFarm.Mount(parent, options)
 		end
 	end
 
-	--// Ciclo Principal (Fly obrigatório + O(1) enquanto tem alvo)
+	--// Ciclo Principal (Fly obrigatório + Quest Fly + O(1) enquanto tem alvo)
 	local function stepFarm(dt)
-		if not state.Active or state.Destroyed then
+		if (not state.Active and not state.QuestFlying) or state.Destroyed then
 			return
 		end
 
@@ -803,6 +921,28 @@ function NpcFarm.Mount(parent, options)
 				return
 			end
 
+			-- Modo 0: Voando até o NPC de missão selecionado
+			if state.QuestFlying then
+				local questModel = state.QuestTargetModel
+				local questRoot = questModel and getNpcRoot(questModel)
+				if not questModel or not questRoot then
+					stopFarm("NPC de missão perdido")
+					return
+				end
+
+				local dist = (questRoot.Position - playerRoot.Position).Magnitude
+				local distText = string.format("%.1f studs", dist)
+
+				if dist > 6 then
+					updateInfoUI("Indo até missão", theme.AccentLight, 1, questModel.Name, "Missão", distText)
+					flyTowardWithObstacleAvoidance(character, playerRoot, questRoot.Position, questModel)
+				else
+					stopFarm("Chegou na missão")
+					notify("NPC MISSÃO", "Chegou até " .. questModel.Name .. "!", 2.5)
+				end
+				return
+			end
+
 			-- 1. Coleta rápida apenas logo após derrotar um NPC
 			if os.clock() < state.CollectingRewardsUntil then
 				local rewardPart, rewardDist = scanNearestReward(playerRoot.Position, rewardContainer, rewardRadius)
@@ -821,12 +961,12 @@ function NpcFarm.Mount(parent, options)
 				return
 			end
 
-			-- 3. Só escaneia o mapa se NÃO houver alvo ativo no momento
+			-- 3. Só escaneia o mapa se NÃO houver alvo ativo no momento (apenas inimigos)
 			local targetModel = state.CurrentTarget
 			local targetRoot = targetModel and getNpcRoot(targetModel)
 
 			if not targetModel or not targetRoot then
-				local nearestModel, nearestRoot, _, availableCount = scanNearestNPC(playerRoot.Position, npcContainer, state.SelectedNpcName)
+				local nearestModel, nearestRoot, _, availableCount = scanNearestNPC(playerRoot.Position, npcContainer, state.SelectedNpcName, false)
 				state.LastAvailableCount = availableCount
 
 				if not nearestModel or not nearestRoot then
@@ -874,6 +1014,9 @@ function NpcFarm.Mount(parent, options)
 		if state.Active or state.Destroyed then
 			return
 		end
+		if state.QuestFlying then
+			stopFarm("Desativado")
+		end
 		state.Active = true
 		state.ScanElapsed = scanInterval
 		state.AttackElapsed = attackCooldown
@@ -883,22 +1026,54 @@ function NpcFarm.Mount(parent, options)
 		state.HeartbeatConn = RunService.Heartbeat:Connect(stepFarm)
 	end
 
-	local function setDropdownOpen(isOpen)
-		state.DropdownOpen = isOpen
-		SelectorArrow.Text = isOpen and "^" or "v"
+	local function startQuestFly()
+		if state.Destroyed then
+			return
+		end
+		if not state.SelectedQuestName then
+			notify("NPC MISSÃO", "Selecione um NPC de missão primeiro.", 2.5)
+			return
+		end
 
-		if isOpen then
+		local _, playerRoot = getPlayerCharacterParts()
+		if not playerRoot then
+			notify("NPC MISSÃO", "Personagem não encontrado.", 2.5)
+			return
+		end
+
+		local questModel = scanNearestNPC(playerRoot.Position, npcContainer, state.SelectedQuestName, true)
+		if not questModel then
+			notify("NPC MISSÃO", "NPC de missão não encontrado no mapa.", 2.5)
+			return
+		end
+
+		stopFarm("Indo até missão")
+		state.QuestFlying = true
+		state.QuestTargetModel = questModel
+		state.ScanElapsed = scanInterval
+		applyTargetBox(questModel)
+		updateInfoUI("Indo até missão", theme.AccentLight, 1, questModel.Name, "Missão", "--")
+		state.HeartbeatConn = RunService.Heartbeat:Connect(stepFarm)
+		notify("NPC MISSÃO", "Voando até " .. questModel.Name, 2)
+	end
+
+	local function setDropdownMode(mode)
+		state.DropdownMode = mode
+		SelectorArrow.Text = (mode == "enemy") and "^" or "v"
+		QuestSelectorArrow.Text = (mode == "quest") and "^" or "v"
+
+		if mode ~= nil then
 			DropdownFrame.Visible = true
 			tween(DropdownFrame, 0.2, { Size = UDim2.new(1, -28, 0, 110) })
-			tween(InfoBox, 0.2, { Position = UDim2.fromOffset(14, 218) })
+			tween(InfoBox, 0.2, { Position = UDim2.fromOffset(14, 260) })
 			tween(Container, 0.2, { Size = UDim2.new(1, 0, 0, OPEN_HEIGHT) })
 		else
 			tween(DropdownFrame, 0.2, { Size = UDim2.new(1, -28, 0, 0) })
-			tween(InfoBox, 0.2, { Position = UDim2.fromOffset(14, 104) })
+			tween(InfoBox, 0.2, { Position = UDim2.fromOffset(14, 146) })
 			local closeTw = tween(Container, 0.2, { Size = UDim2.new(1, 0, 0, CLOSED_HEIGHT) })
 			if closeTw then
 				closeTw.Completed:Connect(function()
-					if not state.DropdownOpen then
+					if state.DropdownMode == nil then
 						DropdownFrame.Visible = false
 					end
 				end)
@@ -908,11 +1083,10 @@ function NpcFarm.Mount(parent, options)
 		end
 	end
 
-	local function selectNpcFilter(npcName)
+	local function selectEnemyFilter(npcName)
 		state.SelectedNpcName = npcName
-		SelectorLabel.Text = npcName and ("NPC: " .. npcName) or "NPC: Todos (Mais próximo)"
+		SelectorLabel.Text = npcName and ("Inimigo: " .. npcName) or "Inimigo: Todos (Mais próximo)"
 
-		-- Se estiver ativo e o alvo atual não for o selecionado, troca imediatamente
 		if state.Active and state.CurrentTarget and npcName and state.CurrentTarget.Name ~= npcName then
 			state.CurrentTarget = nil
 			state.FlyGoalPos = nil
@@ -920,23 +1094,35 @@ function NpcFarm.Mount(parent, options)
 			clearTargetBox()
 		end
 
-		setDropdownOpen(false)
-		notify("NPC FARM", npcName and ("Alvo definido: " .. npcName) or "Alvo: Todos (Mais próximo)", 2)
+		setDropdownMode(nil)
+		notify("NPC FARM", npcName and ("Inimigo: " .. npcName) or "Inimigos: Todos", 2)
 	end
 
-	local function populateDropdown()
+	local function selectQuestNpc(npcName)
+		state.SelectedQuestName = npcName
+		QuestSelectorLabel.Text = npcName and ("Missão: " .. npcName) or "Missão: Selecionar NPC"
+		setDropdownMode(nil)
+		if npcName then
+			notify("NPC MISSÃO", "Selecionado: " .. npcName, 2)
+		end
+	end
+
+	local function populateDropdown(mode)
 		for _, child in ipairs(DropdownFrame:GetChildren()) do
 			if child:IsA("TextButton") then
 				child:Destroy()
 			end
 		end
 
+		local isQuestMode = (mode == "quest")
+		local currentVal = isQuestMode and state.SelectedQuestName or state.SelectedNpcName
+
 		local function addOption(labelText, npcValue, order)
 			local opt = Instance.new("TextButton")
 			opt.LayoutOrder = order
 			opt.Size = UDim2.new(1, 0, 0, 26)
-			opt.BackgroundColor3 = (state.SelectedNpcName == npcValue) and theme.AccentDark or theme.Surface
-			opt.BackgroundTransparency = (state.SelectedNpcName == npcValue) and 0.35 or 0
+			opt.BackgroundColor3 = (currentVal == npcValue) and theme.AccentDark or theme.Surface
+			opt.BackgroundTransparency = (currentVal == npcValue) and 0.35 or 0
 			opt.Font = theme.Font
 			opt.Text = "  " .. labelText
 			opt.TextColor3 = theme.Text
@@ -947,33 +1133,58 @@ function NpcFarm.Mount(parent, options)
 			addCorner(opt, 6)
 
 			opt.MouseEnter:Connect(function()
-				if state.SelectedNpcName ~= npcValue then
+				if currentVal ~= npcValue then
 					tween(opt, 0.12, { BackgroundColor3 = theme.SurfaceHover })
 				end
 			end)
 			opt.MouseLeave:Connect(function()
-				if state.SelectedNpcName ~= npcValue then
+				if currentVal ~= npcValue then
 					tween(opt, 0.12, { BackgroundColor3 = theme.Surface })
 				end
 			end)
 			opt.MouseButton1Click:Connect(function()
-				selectNpcFilter(npcValue)
+				if isQuestMode then
+					selectQuestNpc(npcValue)
+				else
+					selectEnemyFilter(npcValue)
+				end
 			end)
 		end
 
-		addOption("Todos (Mais próximo)", nil, 0)
-		local names = getUniqueNpcNames(npcContainer)
+		if not isQuestMode then
+			addOption("Todos (Mais próximo)", nil, 0)
+		end
+
+		local names = getUniqueNpcNames(npcContainer, isQuestMode)
+		if isQuestMode and #names == 0 then
+			addOption("Nenhum NPC de missão encontrado", nil, 0)
+			return
+		end
+
 		for i, name in ipairs(names) do
 			addOption(name, name, i)
 		end
 	end
 
 	SelectorBtn.MouseButton1Click:Connect(function()
-		if not state.DropdownOpen then
-			populateDropdown()
+		if state.DropdownMode == "enemy" then
+			setDropdownMode(nil)
+		else
+			populateDropdown("enemy")
+			setDropdownMode("enemy")
 		end
-		setDropdownOpen(not state.DropdownOpen)
 	end)
+
+	QuestSelectorBtn.MouseButton1Click:Connect(function()
+		if state.DropdownMode == "quest" then
+			setDropdownMode(nil)
+		else
+			populateDropdown("quest")
+			setDropdownMode("quest")
+		end
+	end)
+
+	GoQuestBtn.MouseButton1Click:Connect(startQuestFly)
 
 	ToggleBtn.MouseButton1Click:Connect(function()
 		if state.Active then
