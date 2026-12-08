@@ -1,5 +1,3 @@
-CloverHub.lua
-
 --// CLOVER HUB
 --// Minimalist Dark & Purple UI for Roblox (Luau)
 --// No external libraries required
